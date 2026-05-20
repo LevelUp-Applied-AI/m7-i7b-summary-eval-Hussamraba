@@ -1,22 +1,19 @@
-"""
-Module 7 Week B — Integration Task: Summarization & Integrated Evaluation Report.
-
-Implement the functions below. See the integration guide for full task descriptions.
-
-The integrated evaluation report (`integrated-evaluation-report.md`) is the M7
-deliverable. Write it by hand based on the metrics produced by main().
-"""
-
-import json
 import os
+import json
+from pathlib import Path
 
 import pandas as pd
+from transformers import pipeline
+from rouge_score import rouge_scorer
 
-
-# -- Helpers (provided — do NOT modify) --------------------------------------
 
 def get_summarizer_model_name() -> str:
-    """Return env override (CI smoke) or the default summarization model."""
+    """
+    Return the summarization model name.
+
+    The autograder may set SUMM_MODEL_FOR_CI to use a small substitute model
+    during smoke tests. If it is not set, we use the default assignment model.
+    """
     return os.environ.get("SUMM_MODEL_FOR_CI", "sshleifer/distilbart-cnn-6-6")
 
 
@@ -25,104 +22,183 @@ def _articles_path() -> str:
 
 
 def _references_path() -> str:
-    return os.environ.get("REFERENCES_PATH", "data/tech_news_summaries_reference.csv")
+    return os.environ.get(
+        "REFERENCES_PATH",
+        "data/tech_news_summaries_reference.csv",
+    )
 
 
 def _output_path() -> str:
     return os.environ.get("OUTPUT_PATH", "summary_predictions.csv")
 
 
-# -- Task 1: Pipeline + single-document summarization ------------------------
-
 def build_summarizer(model_name: str):
-    """Construct a Hugging Face summarization pipeline."""
-    # TODO: build a summarization pipeline using the given model name (same as the drill)
-    raise NotImplementedError("build_summarizer not implemented")
-
-
-def summarize_one(summ, text: str, max_length: int = 120, min_length: int = 30) -> str:
     """
-    Summarize one document with deterministic beam search.
+    Build a Hugging Face summarization pipeline.
 
-    Use do_sample=False, num_beams=4. Return the summary STRING from
-    [0]["summary_text"].
+    Parameters
+    ----------
+    model_name:
+        The Hugging Face model id.
+
+    Returns
+    -------
+    A transformers pipeline for summarization.
     """
-    # TODO: invoke the pipeline with deterministic generation parameters (no sampling, beam search) and return the summary string
-    raise NotImplementedError("summarize_one not implemented")
+    return pipeline("summarization", model=model_name)
 
 
-# -- Task 2: ROUGE -----------------------------------------------------------
+def summarize_one(
+    summ,
+    text: str,
+    max_length: int = 120,
+    min_length: int = 30,
+) -> str:
+    """
+    Summarize a single article.
+
+    We use deterministic decoding:
+    - do_sample=False means the model does not randomly sample words.
+    - num_beams=4 means beam search checks several possible summaries
+      and chooses a stronger one.
+    """
+    result = summ(
+        text,
+        max_length=max_length,
+        min_length=min_length,
+        do_sample=False,
+        num_beams=4,
+    )
+
+    return result[0]["summary_text"]
+
 
 def compute_rouge(pred: str, ref: str) -> dict:
     """
-    Compute ROUGE-1, ROUGE-2, and ROUGE-L F1.
+    Compute ROUGE-1, ROUGE-2, and ROUGE-L F1 scores.
 
-    Use rouge_score.rouge_scorer.RougeScorer with use_stemmer=True.
-    Argument order: scorer.score(reference, predicted) — REFERENCE FIRST.
+    Important:
+    rouge_scorer.score expects:
+        scorer.score(reference, prediction)
 
-    Returns {"rouge1": float, "rouge2": float, "rougeL": float}, all F1.
+    Returns
+    -------
+    dict with float values:
+        {
+            "rouge1": ...,
+            "rouge2": ...,
+            "rougeL": ...
+        }
     """
-    # TODO: build a stemming-enabled ROUGE scorer over the three metric variants
-    # TODO: score the (reference, predicted) pair and return F1 measures only (note argument order)
-    raise NotImplementedError("compute_rouge not implemented")
+    scorer = rouge_scorer.RougeScorer(
+        ["rouge1", "rouge2", "rougeL"],
+        use_stemmer=True,
+    )
 
+    scores = scorer.score(ref, pred)
 
-# -- Task 3: Evaluate over the corpus ----------------------------------------
+    return {
+        "rouge1": float(scores["rouge1"].fmeasure),
+        "rouge2": float(scores["rouge2"].fmeasure),
+        "rougeL": float(scores["rougeL"].fmeasure),
+    }
+
 
 def evaluate_summaries(summ, articles_df: pd.DataFrame, refs_df: pd.DataFrame) -> dict:
     """
-    Summarize each article and score against its reference.
+    Summarize each article and score the generated summary against
+    its reference summary.
 
-    Returns:
-        {
-          "rouge1": float, "rouge2": float, "rougeL": float,
-          "n": int,
-          "predictions": [
-            {article_id, reference_summary, predicted_summary, rouge1, rouge2, rougeL},
-            ...
-          ],
+    articles_df columns:
+        article_id, text
+
+    refs_df columns:
+        article_id, reference_summary
+
+    Returns aggregate ROUGE scores and per-article predictions.
+    """
+    merged = articles_df.merge(refs_df, on="article_id", how="inner")
+
+    predictions = []
+
+    for _, row in merged.iterrows():
+        article_id = str(row["article_id"])
+        article_text = str(row["text"])
+        reference_summary = str(row["reference_summary"])
+
+        predicted_summary = summarize_one(summ, article_text)
+        rouge = compute_rouge(predicted_summary, reference_summary)
+
+        predictions.append(
+            {
+                "article_id": article_id,
+                "reference_summary": reference_summary,
+                "predicted_summary": predicted_summary,
+                "rouge1": rouge["rouge1"],
+                "rouge2": rouge["rouge2"],
+                "rougeL": rouge["rougeL"],
+            }
+        )
+
+    n = len(predictions)
+
+    if n == 0:
+        return {
+            "rouge1": 0.0,
+            "rouge2": 0.0,
+            "rougeL": 0.0,
+            "n": 0,
+            "predictions": [],
         }
 
-    Joins articles_df and refs_df on article_id.
-    """
-    # TODO: merge the two DataFrames on article_id
-    # TODO: iterate, summarize each article, compute ROUGE vs. reference
-    # TODO: aggregate (mean across summaries) and return the dict
-    raise NotImplementedError("evaluate_summaries not implemented")
+    rouge1_mean = sum(row["rouge1"] for row in predictions) / n
+    rouge2_mean = sum(row["rouge2"] for row in predictions) / n
+    rougeL_mean = sum(row["rougeL"] for row in predictions) / n
 
+    return {
+        "rouge1": float(rouge1_mean),
+        "rouge2": float(rouge2_mean),
+        "rougeL": float(rougeL_mean),
+        "n": n,
+        "predictions": predictions,
+    }
 
-# -- Task 4: Orchestrate -----------------------------------------------------
 
 def main() -> None:
-    """Load data, build pipeline, evaluate, write artifacts."""
-    articles_df = pd.read_csv(_articles_path())
-    refs_df = pd.read_csv(_references_path())
+    articles_path = _articles_path()
+    references_path = _references_path()
+    output_path = _output_path()
 
-    summ = build_summarizer(get_summarizer_model_name())
-    result = evaluate_summaries(summ, articles_df, refs_df)
+    articles_df = pd.read_csv(articles_path)
+    refs_df = pd.read_csv(references_path)
 
-    # Write predictions CSV
-    pred_df = pd.DataFrame(result["predictions"])
-    pred_df.to_csv(_output_path(), index=False)
+    model_name = get_summarizer_model_name()
+    summ = build_summarizer(model_name)
 
-    # Write metrics JSON
+    results = evaluate_summaries(summ, articles_df, refs_df)
+
+    predictions_df = pd.DataFrame(results["predictions"])
+    predictions_df.to_csv(output_path, index=False)
+
     metrics = {
-        "rouge1": result["rouge1"],
-        "rouge2": result["rouge2"],
-        "rougeL": result["rougeL"],
-        "n": result["n"],
-        "model": get_summarizer_model_name(),
+        "rouge1": results["rouge1"],
+        "rouge2": results["rouge2"],
+        "rougeL": results["rougeL"],
+        "n": results["n"],
+        "model": model_name,
     }
-    metrics_path = _output_path().replace("predictions", "metrics").replace(".csv", ".json")
-    if metrics_path == _output_path():  # safety: ensure rename happened
-        metrics_path = "summary_metrics.json"
-    with open(metrics_path, "w") as f:
+
+    output_file = Path(output_path)
+    metrics_path = output_file.with_name(
+        output_file.stem.replace("_predictions", "") + "_metrics.json"
+    )
+
+    with open(metrics_path, "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
 
-    print(f"ROUGE-1 = {result['rouge1']:.4f}")
-    print(f"ROUGE-2 = {result['rouge2']:.4f}")
-    print(f"ROUGE-L = {result['rougeL']:.4f}")
-    print(f"n = {result['n']}")
+    print(f"Wrote predictions to {output_path}")
+    print(f"Wrote metrics to {metrics_path}")
+    print(json.dumps(metrics, indent=2))
 
 
 if __name__ == "__main__":
