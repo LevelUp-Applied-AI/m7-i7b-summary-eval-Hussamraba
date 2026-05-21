@@ -1,0 +1,21 @@
+qid,question,strategy_a_pred,strategy_b_pred,gold_answer,strategy_a_em,strategy_a_f1,strategy_b_em,strategy_b_f1
+EX_01,Which named entity is mentioned in the article?,Polanski,Polanski,CNN,0,0.0,0,0.0
+EX_02,What year is mentioned in the article?,"""I think he's an unhappy man.""",1977,2009,0,0.0,0,0.0
+EX_03,Which named entity is mentioned in the article?,Polanski,Polanski,Polanski,1,1.0,1,1.0
+EX_04,Which named entity is mentioned in the article?,Polanski,Polanski,Swiss Justice Ministry,0,0.0,0,0.0
+EX_05,What year is mentioned in the article?,"""I think he's an unhappy man.""",1977,2003,0,0.0,0,0.0
+EX_06,What year is mentioned in the article?,"""I think he's an unhappy man.""",1977,1977,0,0.0,1,1.0
+EX_07,Which named entity is mentioned in the article?,Polanski,Polanski,But,0,0.0,0,0.0
+EX_08,Which named entity is mentioned in the article?,Polanski,Polanski,Tess,0,0.0,0,0.0
+EX_09,Which named entity is mentioned in the article?,Polanski,Polanski,Zurich Film Festival,0,0.0,0,0.0
+EX_10,Which named entity is mentioned in the article?,Polanski,Polanski,Los Angeles,0,0.0,0,0.0
+EX_11,Which named entity is mentioned in the article?,Polanski,Polanski,There,0,0.0,0,0.0
+EX_12,Which named entity is mentioned in the article?,Polanski,Polanski,drugged and raped a 13-year-old child.,0,0.0,0,0.0
+EX_13,Which named entity is mentioned in the article?,Polanski,Polanski,"""It is possible",0,0.0,0,0.0
+EX_14,Which named entity is mentioned in the article?,Polanski,Polanski,Their,0,0.0,0,0.0
+EX_15,Which named entity is mentioned in the article?,Polanski,Polanski,Polanski,1,1.0,1,1.0
+EX_16,Which named entity is mentioned in the article?,Polanski,Polanski,Nicholson,0,0.0,0,0.0
+EX_17,Which named entity is mentioned in the article?,Polanski,Polanski,sullen.,0,0.0,0,0.0
+EX_18,Which named entity is mentioned in the article?,Polanski,Polanski,She,0,0.0,0,0.0
+EX_19,Which named entity is mentioned in the article?,Polanski,Polanski,She,0,0.0,0,0.0
+EX_20,Which named entity is mentioned in the article?,Polanski,Polanski,I think he's an unhappy man.,0,0.0,0,0.0

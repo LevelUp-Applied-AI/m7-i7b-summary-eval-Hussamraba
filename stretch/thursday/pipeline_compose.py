@@ -1,109 +1,213 @@
-"""
-Module 7 Week B — Thursday Stretch (Honors): Summarize-then-QA.
-
-Composes the Integration 7B summarizer with the Lab 7B QA pipeline. You will
-need the QA pipeline + EM/F1 functions from your Lab 7B `lab.py` — copy them
-into `qa_utils.py` here, or import them via a path stub (see TODO below).
-
-Implement the four TODO functions; see the stretch page for full task description.
-"""
-
 import json
-import os
-import sys
+from pathlib import Path
 
 import pandas as pd
+from transformers import pipeline
 
-# Import the integration's summarizer functions
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-import summarize  # noqa: E402
+from qa_utils import (
+    build_qa_pipeline,
+    exact_match,
+    get_qa_model_name,
+    predict_one,
+    token_f1,
+)
 
-# QA pipeline + EM/F1 functions are NOT in this Integration 7B repo. Copy them
-# from your Lab 7B `lab.py` into `stretch/thursday/qa_utils.py` so this script
-# can import them. The autograder verifies these functions are callable; do not
-# proceed without them.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    import qa_utils  # noqa: E402  (provides build_qa_pipeline, predict_one, exact_match, token_f1, normalize_answer, get_qa_model_name)
-except ImportError as e:
-    raise ImportError(
-        "qa_utils.py not found. Copy build_qa_pipeline, predict_one, exact_match, "
-        "token_f1, normalize_answer, and get_qa_model_name from your Lab 7B lab.py "
-        "into stretch/thursday/qa_utils.py."
-    ) from e
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+ARTICLES_PATH = ROOT_DIR / "data" / "tech_news_articles.csv"
+TEST_SET_PATH = Path(__file__).resolve().parent / "qa_test_set.csv"
+PREDICTIONS_PATH = Path(__file__).resolve().parent / "compose_predictions.csv"
+METRICS_PATH = Path(__file__).resolve().parent / "compose_metrics.json"
+
+
+def split_into_chunks(text: str, max_chunk: int = 384, overlap: int = 64):
+    words = str(text).split()
+
+    if len(words) <= max_chunk:
+        return [str(text)]
+
+    chunks = []
+    step = max_chunk - overlap
+
+    for start in range(0, len(words), step):
+        end = start + max_chunk
+        chunk = " ".join(words[start:end])
+
+        if chunk.strip():
+            chunks.append(chunk)
+
+        if end >= len(words):
+            break
+
+    return chunks
 
 
 def qa_full_article(qa, question: str, article: str, max_chunk: int = 384) -> str:
     """
-    Run QA over the full article, chunking with overlap when it exceeds max_chunk tokens.
-
-    Returns the answer span from the highest-scoring chunk.
+    Strategy A:
+    Run QA on the full article.
+    If the article is too long, split it into overlapping chunks and return
+    the answer with the highest QA score.
     """
-    # TODO: token-count the article (use a tokenizer or a rough word count); if it fits, call qa once and return predict_one's answer
-    # TODO: if it exceeds max_chunk, split into overlapping windows (e.g., 384-token windows with 64-token overlap)
-    # TODO: call qa on each window; track the pipeline's score per window
-    # TODO: return the answer string from the highest-scoring window
-    raise NotImplementedError("qa_full_article not implemented")
+    chunks = split_into_chunks(article, max_chunk=max_chunk, overlap=64)
+
+    best_answer = ""
+    best_score = -1.0
+
+    for chunk in chunks:
+        result = predict_one(qa, question, chunk)
+        answer = result.get("answer", "")
+        score = float(result.get("score", 0.0))
+
+        if score > best_score:
+            best_score = score
+            best_answer = answer
+
+    return best_answer
 
 
-def qa_via_summary(qa, summ, question: str, article: str, max_summary_length: int = 120) -> str:
+def qa_via_summary(
+    qa,
+    summ,
+    question: str,
+    article: str,
+    max_summary_length: int = 120,
+) -> str:
     """
-    Summarize the article first, then run QA on the summary.
-
-    Returns the answer string. Uses Integration 7B's summarize_one (do_sample=False, num_beams=4).
+    Strategy B:
+    Summarize first, then run QA on the summary.
     """
-    # TODO: summarize the article using summarize.summarize_one with the given max_summary_length
-    # TODO: run QA on the summary using qa_utils.predict_one
-    # TODO: return the answer string
-    raise NotImplementedError("qa_via_summary not implemented")
+    summary_result = summ(
+        article,
+        max_length=max_summary_length,
+        min_length=30,
+        do_sample=False,
+        num_beams=4,
+        truncation=True,
+    )
+
+    if isinstance(summary_result, list):
+        summary = summary_result[0].get("summary_text", "")
+    else:
+        summary = str(summary_result)
+
+    result = predict_one(qa, question, summary)
+    return result.get("answer", "")
 
 
-def evaluate_strategies(qa, summ, test_set: pd.DataFrame, articles_df: pd.DataFrame) -> dict:
+def evaluate_strategies(qa, summ, test_set: pd.DataFrame, articles_df: pd.DataFrame):
     """
-    Run both strategies on every row of the test set; compute per-strategy EM/F1.
-
-    Returns:
-        {
-          "strategy_a": {"em": float, "f1": float, "n": int},
-          "strategy_b": {"em": float, "f1": float, "n": int},
-          "predictions": [
-            {qid, question, strategy_a_pred, strategy_b_pred, gold_answer,
-             strategy_a_em, strategy_a_f1, strategy_b_em, strategy_b_f1},
-            ...
-          ],
-        }
+    Evaluate Strategy A and Strategy B on the full QA test set.
     """
-    # TODO: for each test_set row, look up the article in articles_df by article_id
-    # TODO: call qa_full_article (Strategy A) and qa_via_summary (Strategy B); record predictions
-    # TODO: compute EM + F1 for each strategy via qa_utils.exact_match / qa_utils.token_f1
-    # TODO: aggregate per-strategy means; return the combined dict
-    raise NotImplementedError("evaluate_strategies not implemented")
+    articles_lookup = {
+        str(row["article_id"]): str(row["text"])
+        for _, row in articles_df.iterrows()
+    }
+
+    predictions = []
+
+    a_em_scores = []
+    a_f1_scores = []
+    b_em_scores = []
+    b_f1_scores = []
+
+    for _, row in test_set.iterrows():
+        qid = str(row["qid"])
+        article_id = str(row["article_id"])
+        question = str(row["question"])
+        gold_answer = str(row["gold_answer"])
+
+        if article_id not in articles_lookup:
+            raise KeyError(f"Article ID not found: {article_id}")
+
+        article = articles_lookup[article_id]
+
+        strategy_a_pred = qa_full_article(qa, question, article)
+        strategy_b_pred = qa_via_summary(qa, summ, question, article)
+
+        strategy_a_em = exact_match(strategy_a_pred, gold_answer)
+        strategy_a_f1 = token_f1(strategy_a_pred, gold_answer)
+
+        strategy_b_em = exact_match(strategy_b_pred, gold_answer)
+        strategy_b_f1 = token_f1(strategy_b_pred, gold_answer)
+
+        a_em_scores.append(strategy_a_em)
+        a_f1_scores.append(strategy_a_f1)
+        b_em_scores.append(strategy_b_em)
+        b_f1_scores.append(strategy_b_f1)
+
+        predictions.append(
+            {
+                "qid": qid,
+                "question": question,
+                "strategy_a_pred": strategy_a_pred,
+                "strategy_b_pred": strategy_b_pred,
+                "gold_answer": gold_answer,
+                "strategy_a_em": strategy_a_em,
+                "strategy_a_f1": strategy_a_f1,
+                "strategy_b_em": strategy_b_em,
+                "strategy_b_f1": strategy_b_f1,
+            }
+        )
+
+    n = len(test_set)
+
+    return {
+        "strategy_a": {
+            "em": sum(a_em_scores) / n,
+            "f1": sum(a_f1_scores) / n,
+            "n": n,
+        },
+        "strategy_b": {
+            "em": sum(b_em_scores) / n,
+            "f1": sum(b_f1_scores) / n,
+            "n": n,
+        },
+        "predictions": predictions,
+    }
 
 
-def main() -> None:
-    """Load test set + articles, build pipelines, run both strategies, write artifacts."""
-    test_set = pd.read_csv("stretch/thursday/qa_test_set.csv")
-    articles_df = pd.read_csv("data/tech_news_articles.csv")
+def main():
+    articles_df = pd.read_csv(ARTICLES_PATH)
+    test_set = pd.read_csv(TEST_SET_PATH)
 
-    qa = qa_utils.build_qa_pipeline(qa_utils.get_qa_model_name())
-    summ = summarize.build_summarizer(summarize.get_summarizer_model_name())
+    required_columns = [
+        "qid",
+        "article_id",
+        "question",
+        "gold_answer",
+        "gold_evidence_in_article",
+    ]
+
+    missing = [col for col in required_columns if col not in test_set.columns]
+
+    if missing:
+        raise ValueError(f"qa_test_set.csv is missing columns: {missing}")
+
+    if len(test_set) != 20:
+        raise ValueError("qa_test_set.csv must contain exactly 20 rows.")
+
+    qa_model_name = get_qa_model_name()
+    qa = build_qa_pipeline(qa_model_name)
+
+    summ = pipeline("summarization", model="sshleifer/distilbart-cnn-6-6")
 
     result = evaluate_strategies(qa, summ, test_set, articles_df)
 
-    pred_df = pd.DataFrame(result["predictions"])
-    pred_df.to_csv("stretch/thursday/compose_predictions.csv", index=False)
+    predictions_df = pd.DataFrame(result["predictions"])
+    predictions_df.to_csv(PREDICTIONS_PATH, index=False)
 
     metrics = {
         "strategy_a": result["strategy_a"],
         "strategy_b": result["strategy_b"],
-        "qa_model": qa_utils.get_qa_model_name(),
-        "summarizer_model": summarize.get_summarizer_model_name(),
     }
-    with open("stretch/thursday/compose_metrics.json", "w") as f:
+
+    with open(METRICS_PATH, "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2)
 
-    print(f"Strategy A (full-article QA) — EM={result['strategy_a']['em']:.4f}, F1={result['strategy_a']['f1']:.4f}")
-    print(f"Strategy B (summarize-then-QA) — EM={result['strategy_b']['em']:.4f}, F1={result['strategy_b']['f1']:.4f}")
+    print("Saved:", PREDICTIONS_PATH)
+    print("Saved:", METRICS_PATH)
+    print(json.dumps(metrics, indent=2))
 
 
 if __name__ == "__main__":
